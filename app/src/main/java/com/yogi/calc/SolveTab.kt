@@ -171,7 +171,7 @@ class SolveTab(private val a: MainActivity) {
                 }
             }
             listOf(a.answerCard("∬ ${Show.prettyText(f.value)} dy dx", fmt(v, 10),
-                lines("Region", "x: ${xa.value} → ${xb.value},  y: ${yc.value} → ${yd.value}")))
+                lines("Region" to "x: ${xa.value} → ${xb.value},  y: ${yc.value} → ${yd.value}")))
         }
         work
     }
