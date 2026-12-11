@@ -1,0 +1,85 @@
+name: Signing rotation pilot
+
+# Test build only: uploads an artifact and never publishes a release.
+on:
+  push:
+    branches: [ signing-pilot ]
+
+permissions:
+  contents: read
+
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the new-key secrets exist
+        env:
+          NEW_KEYSTORE_B64: ${{ secrets.NEW_KEYSTORE_B64 }}
+          NEW_PW: ${{ secrets.NEW_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$NEW_KEYSTORE_B64" ] || [ -z "$NEW_PW" ]; then
+            echo "::error::Add the secrets NEW_KEYSTORE_B64 and NEW_KEYSTORE_PASSWORD, then re-run this job."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.2'
+
+      - name: Generate Gradle Wrapper
+        run: |
+          for i in 1 2 3; do gradle wrapper --stacktrace && exit 0; echo "retry $i"; sleep 30; done
+          exit 1
+
+      # Same version number as the latest release, so it installs over that
+      # release and the next real release is still newer.
+      - name: Build APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "Latest release: $tag"
+          GITHUB_RUN_NUMBER="${tag#v}" ./gradlew assembleRelease --stacktrace
+
+      - name: Sign with the rotated key
+        env:
+          NEW_KEYSTORE_B64: ${{ secrets.NEW_KEYSTORE_B64 }}
+          NEW_PW: ${{ secrets.NEW_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          OLD_PW=$(sed -nE "s/^[[:space:]]*storePassword[[:space:]=]+[\"']([^\"']+)[\"'].*/\1/p" app/build.gradle)
+          test -n "$OLD_PW"
+          echo "::add-mask::$OLD_PW"
+          export OLD_PW
+          printf '%s' "$NEW_KEYSTORE_B64" | base64 --decode --ignore-garbage > "$RUNNER_TEMP/new.p12"
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner"
+          old=(--ks yogicalc.p12 --ks-key-alias yogi --ks-pass env:OLD_PW)
+          new=(--ks "$RUNNER_TEMP/new.p12" --ks-key-alias yogi2 --ks-pass env:NEW_PW)
+
+          mkdir out
+          "$apksigner" rotate --out out/yogi.lineage --old-signer "${old[@]}" --new-signer "${new[@]}"
+          "$apksigner" sign "${old[@]}" --next-signer "${new[@]}" \
+            --lineage out/yogi.lineage --rotation-min-sdk-version 28 \
+            --out out/YogiCalc-pilot.apk app/build/outputs/apk/release/app-release.apk
+          rm "$RUNNER_TEMP/new.p12"
+
+          "$apksigner" verify --verbose --print-certs out/YogiCalc-pilot.apk
+          "$apksigner" lineage --in out/YogiCalc-pilot.apk --print-certs
+
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YogiCalc-rotation-pilot
+          path: |
+            out/YogiCalc-pilot.apk
+            out/yogi.lineage
+          retention-days: 7
